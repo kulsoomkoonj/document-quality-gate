@@ -1,0 +1,68 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: dqg
+      POSTGRES_PASSWORD: dqg_dev_password
+      POSTGRES_DB: document_quality_gate
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dqg -d document_quality_gate"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    command: ["api"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://dqg:dqg_dev_password@db:5432/document_quality_gate
+      JWT_SECRET: local-dev-jwt-secret-change-me-32chars
+      COOKIE_SECURE: "false"
+      COOKIE_SAMESITE: lax
+      STORAGE_DIR: /data/storage
+      SEED_DEMO: "true"
+      DEMO_ADMIN_PASSWORD: AdminDemo!2026
+      DEMO_REVIEWER_PASSWORD: ReviewerDemo!2026
+      DEMO_OPERATOR_PASSWORD: OperatorDemo!2026
+      CORS_ORIGINS: ""
+      LOGIN_RATE_LIMIT: 10/minute
+      UPLOAD_RATE_LIMIT: 20/minute
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  worker:
+    build: ./backend
+    command: ["worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://dqg:dqg_dev_password@db:5432/document_quality_gate
+      JWT_SECRET: local-dev-jwt-secret-change-me-32chars
+      STORAGE_DIR: /data/storage
+      SEED_DEMO: "false"
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  storage:
