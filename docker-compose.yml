@@ -22,6 +22,8 @@ services:
       COOKIE_SECURE: "false"
       COOKIE_SAMESITE: lax
       STORAGE_DIR: /data/storage
+      ENVIRONMENT: development
+      # Local demo opt-in only. Never copy this flag into a shared or production deploy.
       SEED_DEMO: "true"
       DEMO_ADMIN_PASSWORD: AdminDemo!2026
       DEMO_REVIEWER_PASSWORD: ReviewerDemo!2026
@@ -48,6 +50,7 @@ services:
       DATABASE_URL: postgresql+psycopg://dqg:dqg_dev_password@db:5432/document_quality_gate
       JWT_SECRET: local-dev-jwt-secret-change-me-32chars
       STORAGE_DIR: /data/storage
+      ENVIRONMENT: development
       SEED_DEMO: "false"
     volumes:
       - storage:/data/storage

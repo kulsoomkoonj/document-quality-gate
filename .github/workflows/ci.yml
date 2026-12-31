@@ -25,6 +25,7 @@ jobs:
       DATABASE_URL: postgresql+psycopg://dqg:dqg_dev_password@localhost:5432/dqg_test
       TEST_DATABASE_URL: postgresql+psycopg://dqg:dqg_dev_password@localhost:5432/dqg_test
       JWT_SECRET: test-jwt-secret-value-32-characters!
+      ENVIRONMENT: test
       SEED_DEMO: "false"
     steps:
       - uses: actions/checkout@v4

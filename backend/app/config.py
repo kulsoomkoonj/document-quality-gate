@@ -50,12 +50,21 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("environment")
+    @classmethod
+    def normalize_environment(cls, value: str) -> str:
+        return value.strip().lower() or "development"
+
     @field_validator("jwt_secret")
     @classmethod
     def require_jwt_secret(cls, value: str) -> str:
         if not value or len(value) < 32:
             raise ValueError("JWT_SECRET must be set to a value of at least 32 characters")
         return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment in {"production", "prod"}
 
     @property
     def cors_origin_list(self) -> list[str]:
