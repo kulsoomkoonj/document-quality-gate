@@ -31,7 +31,7 @@ flowchart LR
 - Role-based access for `admin`, `reviewer`, and `operator`, enforced on the server.
 - Batch upload, live progress, page review, audit log, and versioned threshold profiles.
 - Quality checks: blur, skew, exposure, blank page, resolution, crop risk, and in-batch duplicates.
-- Synthetic fixture generator and seeded demo accounts. No real candidate or personal data.
+- Synthetic fixture generator and optional local demo accounts. No real candidate or personal data.
 - Transactional worker with bounded retries. Redis and Celery are not required.
 
 ## Security design
@@ -43,6 +43,7 @@ flowchart LR
 - Upload defenses: size cap, page-count cap, magic-byte sniffing, Pillow pixel limit, UUID storage outside the web root.
 - Login and upload endpoints are rate-limited.
 - Secrets come from environment variables. See `.env.example`.
+- Demo accounts are off by default. They are created only when `SEED_DEMO=true` in a non-production environment. Production startup refuses that flag and disables leftover `admin`, `reviewer`, and `operator` demo accounts.
 
 Cookie flags default to local HTTP (`Secure=false`, `SameSite=Lax`). Set `COOKIE_SECURE=true` behind HTTPS.
 
@@ -56,7 +57,7 @@ docker compose up --build
 
 Open [http://localhost:8080](http://localhost:8080).
 
-Demo accounts created when `SEED_DEMO=true`:
+The Compose file opts in to the local demo with `ENVIRONMENT=development` and `SEED_DEMO=true`. Those published credentials exist only for this local stack:
 
 | Role | Username | Password |
 | --- | --- | --- |
@@ -64,12 +65,12 @@ Demo accounts created when `SEED_DEMO=true`:
 | reviewer | `reviewer` | `ReviewerDemo!2026` |
 | operator | `operator` | `OperatorDemo!2026` |
 
-The API seeds a synthetic sample batch on first start. Change `JWT_SECRET` and demo passwords before any shared deployment, and set `SEED_DEMO=false`.
+The API seeds a synthetic sample batch on first start when demo seeding is opted in. Demo accounts stay off unless that flag is set. Do not enable `SEED_DEMO` in any shared or production deployment, and set `ENVIRONMENT=production` there. Production startup refuses `SEED_DEMO=true` and disables leftover demo accounts if they already exist. Change `JWT_SECRET` before any shared deployment.
 
 ### Non-Docker development
 
 1. Start PostgreSQL 16 and create database `document_quality_gate`.
-2. Copy `.env.example` to `.env` and export the variables.
+2. Copy `.env.example` to `.env` and export the variables. Leave `SEED_DEMO=false` unless you are running a local demo, in which case set `SEED_DEMO=true` and the `DEMO_*_PASSWORD` values from the table above.
 3. Backend:
 
 ```bash

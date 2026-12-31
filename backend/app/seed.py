@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.ingest import create_batch_from_uploads
-from app.models import Batch, ThresholdProfile, User
+from app.models import Batch, RefreshToken, ThresholdProfile, User
 from app.security import hash_password
 from app.vision.fixtures import write_fixture_set
 from app.vision.thresholds import DEFAULT_THRESHOLDS
@@ -21,6 +21,11 @@ DEMO_USERS = (
     ("reviewer", "reviewer", "demo_reviewer_password"),
     ("operator", "operator", "demo_operator_password"),
 )
+DEMO_USERNAMES = tuple(username for username, _, _ in DEMO_USERS)
+
+
+class DemoSeedNotAllowedError(RuntimeError):
+    """Raised when demo seeding is requested in a production environment."""
 
 
 def seed_users(session: Session) -> None:
@@ -38,6 +43,11 @@ def seed_users(session: Session) -> None:
         if existing is None:
             session.add(User(username=username, password_hash=hash_password(password), role=role, is_active=True))
             logger.info("seeded user %s", username)
+        elif not existing.is_active:
+            existing.is_active = True
+            existing.role = role
+            existing.password_hash = hash_password(password)
+            logger.info("reactivated demo user %s", username)
     session.commit()
 
 
@@ -101,11 +111,56 @@ def seed_sample_batch(session: Session) -> None:
         logger.warning("sample batch job was not claimed during seed")
 
 
-def seed_if_enabled(session: Session) -> None:
-    settings = get_settings()
-    if not settings.seed_demo:
+def disable_demo_users(session: Session) -> int:
+    """Deactivate reserved demo accounts and revoke their sessions."""
+    users = session.query(User).filter(User.username.in_(DEMO_USERNAMES)).all()
+    if not users:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    disabled = 0
+    user_ids = [user.id for user in users]
+    for user in users:
+        if user.is_active:
+            user.is_active = False
+            disabled += 1
+            logger.warning("disabled demo account %s in production", user.username)
+
+    session.query(RefreshToken).filter(
+        RefreshToken.user_id.in_(user_ids),
+        RefreshToken.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
+    session.commit()
+    if disabled:
+        logger.warning("disabled %s demo account(s) because ENVIRONMENT is production", disabled)
+    return disabled
+
+
+def enforce_demo_account_policy(session: Session, settings: Settings | None = None) -> None:
+    settings = settings or get_settings()
+    if settings.is_production:
+        disable_demo_users(session)
+        if settings.seed_demo:
+            logger.error(
+                "SEED_DEMO is set but ENVIRONMENT=%s; refusing to start with published demo credentials",
+                settings.environment,
+            )
+            raise DemoSeedNotAllowedError(
+                "SEED_DEMO cannot be enabled when ENVIRONMENT is production. "
+                "Demo accounts use published credentials and must stay disabled in shared deployments."
+            )
         return
+
+    if not settings.seed_demo:
+        logger.info("demo account seeding is disabled")
+        return
+
+    logger.warning("SEED_DEMO is enabled; creating local demo accounts with published credentials")
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     seed_users(session)
     seed_thresholds(session)
     seed_sample_batch(session)
+
+
+def seed_if_enabled(session: Session) -> None:
+    enforce_demo_account_policy(session)

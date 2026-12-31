@@ -16,6 +16,7 @@ TEST_DATABASE_URL = os.environ.get(
 
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["JWT_SECRET"] = "test-jwt-secret-value-32-characters!"
+os.environ["ENVIRONMENT"] = "test"
 os.environ["SEED_DEMO"] = "false"
 os.environ["COOKIE_SECURE"] = "false"
 os.environ["LOGIN_RATE_LIMIT"] = "1000/minute"
