@@ -3,50 +3,36 @@
 [![CI](https://github.com/kulsoomkoonj/document-quality-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/kulsoomkoonj/document-quality-gate/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-1F2937?style=flat-square)
 
-Local-first scanned-document quality review for intake batches. Operators upload PNG, JPEG, TIFF, or PDF files. A PostgreSQL-backed worker runs deterministic OpenCV checks, streams progress over Server-Sent Events, and reviewers override machine decisions with an audited comment.
+Catch unreadable scans before they enter an intake queue. Document Quality Gate scores each page for blur, skew, exposure, blank content, and in-batch duplicates, then sends review and reject pages to a human queue with an audit record.
 
-This repository is a private draft for portfolio review. It is not a hosted service and it does not call paid vision APIs.
+The product runs locally. It does not call paid vision APIs, and it does not perform OCR or extract fields from documents.
 
-## Architecture
+## Why teams use it
 
-```mermaid
-flowchart LR
-  Browser["Browser React UI"] --> FastAPI["FastAPI REST + SSE"]
-  FastAPI --> Jobs["PostgreSQL jobs"]
-  Jobs --> Worker["SKIP LOCKED worker"]
-  Worker --> OpenCV["OpenCV quality engine"]
-  OpenCV --> FastAPI
-  FastAPI --> SSE["SSE batch progress"]
-  SSE --> Browser
-```
-
-1. The browser talks to FastAPI with HttpOnly cookie sessions.
-2. Uploads are validated, stored under generated UUIDs, and enqueued as `jobs` rows.
-3. The worker claims work with `SELECT ... FOR UPDATE SKIP LOCKED`.
-4. Each page is rasterized and scored by the local vision engine.
-5. The batch SSE endpoint streams processed counts and page decisions until the job finishes.
+Intake staff often discover a blurred, skewed, or blank scan only after a reviewer opens the file. Document Quality Gate checks the image first, keeps a machine decision on every page, and lets a reviewer override that decision with a required comment. Operators can upload a batch, watch progress, and see which pages need a rescan.
 
 ## Features
 
-- Role-based access for `admin`, `reviewer`, and `operator`, enforced on the server.
-- Batch upload, live progress, page review, audit log, and versioned threshold profiles.
-- Quality checks: blur, skew, exposure, blank page, resolution, crop risk, and in-batch duplicates.
-- Synthetic fixture generator and seeded demo accounts. No real candidate or personal data.
-- Transactional worker with bounded retries. Redis and Celery are not required.
+Verified in the local Docker stack and automated tests:
 
-## Security design
+- Batch upload of PNG, JPEG, TIFF, and PDF files
+- Page-level quality checks for blur, skew, exposure, blank pages, resolution, crop risk, and in-batch duplicates
+- Pass, review, and reject decisions with metric scores and reasons
+- Human review queue for pages whose current decision is review or reject
+- Reviewer overrides that keep the original machine decision and write an audit event
+- Role-based access for operator, reviewer, and admin
+- Live batch progress in the browser
+- Local demo accounts and a synthetic sample batch when demo seeding is opted in
 
-- Passwords hashed with Argon2.
-- Short-lived JWT access tokens and rotating refresh tokens in `HttpOnly` cookies.
-- Refresh-token reuse detection revokes the remaining session family.
-- Mutating requests require the `X-Requested-With: document-quality-gate` header.
-- Upload defenses: size cap, page-count cap, magic-byte sniffing, Pillow pixel limit, UUID storage outside the web root.
-- Login and upload endpoints are rate-limited.
-- Secrets come from environment variables. See `.env.example`.
+## Screenshots
 
-Cookie flags default to local HTTP (`Secure=false`, `SameSite=Lax`). Set `COOKIE_SECURE=true` behind HTTPS.
+Captured from the local Docker stack after the synthetic sample batch finished processing.
 
-## Local setup
+![Batches dashboard with the completed synthetic sample batch](docs/screenshots/dashboard.png)
+
+![Review queue showing rejected synthetic pages and one reviewer override](docs/screenshots/review_queue.png)
+
+## Quick start
 
 Requirements: Docker Compose.
 
@@ -56,7 +42,7 @@ docker compose up --build
 
 Open [http://localhost:8080](http://localhost:8080).
 
-Demo accounts created when `SEED_DEMO=true`:
+Demo accounts stay off unless seeding is opted in. The Compose file enables the local demo with `SEED_DEMO=true`. Use these credentials only on that local stack:
 
 | Role | Username | Password |
 | --- | --- | --- |
@@ -64,81 +50,42 @@ Demo accounts created when `SEED_DEMO=true`:
 | reviewer | `reviewer` | `ReviewerDemo!2026` |
 | operator | `operator` | `OperatorDemo!2026` |
 
-The API seeds a synthetic sample batch on first start. Change `JWT_SECRET` and demo passwords before any shared deployment, and set `SEED_DEMO=false`.
+On first start with demo seeding enabled, the API loads a synthetic sample batch of sharp, blurred, skewed, dark, blank, cropped, and duplicate pages. Sign in as `reviewer` to open the review queue.
 
-### Non-Docker development
+Do not enable demo accounts in a shared or production deployment. Keep `SEED_DEMO=false`, set `ENVIRONMENT=production`, and replace `JWT_SECRET`. Production startup refuses `SEED_DEMO=true` and disables leftover `admin`, `reviewer`, and `operator` demo accounts.
 
-1. Start PostgreSQL 16 and create database `document_quality_gate`.
-2. Copy `.env.example` to `.env` and export the variables.
-3. Backend:
+## Review workflow
 
-```bash
-cd backend
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-uvicorn app.main:app --reload --port 8000
-```
+1. An operator signs in and uploads a named batch.
+2. The worker rasterizes each page and scores blur, skew, exposure, blank content, resolution, crop risk, and duplicates against the active threshold profile.
+3. Each page receives a machine decision of pass, review, or reject. The worst metric decides the page.
+4. Reviewers and admins open the review queue, inspect the page image and scores, and override the decision with a comment.
+5. The override is stored with the previous decision, the new decision, the reviewer, and an audit event. Operators can inspect scores but cannot override them.
 
-4. In another terminal: `python -m app.worker`
-5. Frontend: `cd frontend && npm install && npm run dev`
+## Configuration
 
-## API summary
+Copy `.env.example` for non-Docker runs. Important settings:
 
-| Method | Path | Access |
-| --- | --- | --- |
-| POST | `/api/auth/login` | public |
-| POST | `/api/auth/refresh` | refresh cookie |
-| POST | `/api/auth/logout` | session |
-| GET | `/api/auth/me` | session |
-| POST | `/api/batches` | operator+ |
-| GET | `/api/batches` | operator+ |
-| GET | `/api/batches/{id}` | operator+ |
-| GET | `/api/batches/{id}/events` | operator+, SSE |
-| GET | `/api/pages/{id}` | operator+ |
-| GET | `/api/pages/{id}/image` | operator+ |
-| POST | `/api/pages/{id}/review` | reviewer, admin |
-| GET | `/api/review-queue` | reviewer, admin |
-| GET | `/api/threshold-profiles` | operator+ |
-| PUT | `/api/threshold-profiles/{id}` | admin |
-| GET | `/api/audit` | reviewer, admin |
-| GET | `/api/health` | public |
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL 16 connection string |
+| `JWT_SECRET` | Session signing secret, at least 32 characters |
+| `ENVIRONMENT` | Use `development` locally and `production` for any shared deployment |
+| `SEED_DEMO` | Demo account opt-in. Default is off. Enable only for a local non-production demo |
+| `DEMO_ADMIN_PASSWORD`, `DEMO_REVIEWER_PASSWORD`, `DEMO_OPERATOR_PASSWORD` | Required only when `SEED_DEMO=true` |
+| `COOKIE_SECURE` | Set `true` behind HTTPS |
+| `STORAGE_DIR` | Directory for uploaded originals and page images, outside any web root |
+| `LOGIN_RATE_LIMIT`, `UPLOAD_RATE_LIMIT` | Request limits for login and upload |
 
-## Tests
+Admins can version the quality thresholds in the UI. Default thresholds are tuned for the included synthetic pages and typical office scans.
 
-```bash
-cd backend && pytest -q
-cd frontend && npm test && npm run build
-```
+## What this product does not do
 
-Backend tests run against PostgreSQL 16. They cover vision fixtures, threshold decisions, upload rejection, auth rotation, RBAC denials, `SKIP LOCKED` claiming, job retry, SSE payloads, and Alembic upgrade from an empty database.
+Document Quality Gate measures image quality. It does not read text, classify document types, or extract fields. Duplicate detection compares pages inside one batch. Unusual layouts, stamps, or colored paper can produce false review or reject results.
 
-## Limitations
+## Roadmap
 
-The vision engine uses deterministic image-quality heuristics. It does **not** measure OCR accuracy, handwriting quality, or semantic completeness. Thresholds are tuned for the included synthetic pages and typical office scans; unusual layouts, stamps, or colored paper can produce false review or reject outcomes. Duplicate detection uses perceptual dHash distance within a single batch, not a global archive. PDF pages are rasterized locally with PDFium; encrypted or malformed PDFs are rejected.
-
-## Screenshots
-
-Captured from the local Docker stack with seeded synthetic pages.
-
-![Login with demo accounts](docs/screenshots/login.png)
-
-![Batch upload and list](docs/screenshots/batch_upload_list.png)
-
-![Live batch progress](docs/screenshots/batch_progress.png)
-
-![Page review with metric scores](docs/screenshots/page_review.png)
-
-![Reviewer override form](docs/screenshots/page_review_override.png)
-
-![Audit log](docs/screenshots/audit_log.png)
-
-![Admin threshold editor](docs/screenshots/threshold_editor.png)
-
-## AI-Assisted Development Disclosure
-
-This project was designed and implemented with AI-assisted development tools. The application code, tests, Docker setup, and documentation were generated and iterated with an AI coding agent, then executed locally against PostgreSQL 16, pytest, Vitest, and Docker image builds. A human owner should still review security settings, threshold values, and publication readiness before any public release.
+Not available yet: OCR, data extraction, and a hosted multi-tenant service.
 
 ## License
 
