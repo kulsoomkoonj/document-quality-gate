@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import Job
@@ -62,27 +62,6 @@ def claim_job(session: Session, worker_id: str) -> Job | None:
     if not isinstance(job_id, uuid.UUID):
         job_id = uuid.UUID(str(job_id))
     return session.get(Job, job_id)
-
-
-def claim_job_orm(session: Session, worker_id: str) -> Job | None:
-    """ORM equivalent used by tests to assert SKIP LOCKED semantics."""
-    stmt = (
-        select(Job)
-        .where(Job.status == "queued", Job.attempts < Job.max_attempts)
-        .order_by(Job.created_at)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    )
-    job = session.execute(stmt).scalar_one_or_none()
-    if job is None:
-        return None
-    job.status = "running"
-    job.attempts += 1
-    job.locked_at = datetime.now(timezone.utc)
-    job.locked_by = worker_id
-    job.started_at = job.started_at or datetime.now(timezone.utc)
-    session.flush()
-    return job
 
 
 def mark_succeeded(session: Session, job: Job) -> None:

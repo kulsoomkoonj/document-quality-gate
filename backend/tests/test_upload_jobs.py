@@ -11,7 +11,7 @@ from PIL import Image
 from sqlalchemy.orm import sessionmaker
 
 from app.db import make_engine
-from app.jobs import claim_job_orm
+from app.jobs import claim_job
 from app.models import Batch, Job, Page
 from app.processing import process_batch
 from app.vision.fixtures import make_blurred, make_sharp
@@ -142,36 +142,122 @@ def test_batch_processing_review_and_sse(client: TestClient, users, profile, db_
     engine.dispose()
 
 
-def test_skip_locked_claiming(db_session, users, profile):
-    batch = Batch(
-        name="lock batch",
-        status="queued",
-        created_by_id=users["operator"].id,
-        threshold_profile_id=profile.id,
-        threshold_snapshot={"thresholds": profile.thresholds},
-        page_count=0,
-    )
-    db_session.add(batch)
-    db_session.flush()
-    job = Job(batch_id=batch.id, status="queued", max_attempts=3, payload={})
-    db_session.add(job)
+def _enqueue_jobs(db_session, users, profile, count: int) -> list:
+    job_ids = []
+    for index in range(count):
+        batch = Batch(
+            name=f"lock batch {index}",
+            status="queued",
+            created_by_id=users["operator"].id,
+            threshold_profile_id=profile.id,
+            threshold_snapshot={"thresholds": profile.thresholds},
+            page_count=0,
+        )
+        db_session.add(batch)
+        db_session.flush()
+        job = Job(batch_id=batch.id, status="queued", max_attempts=3, payload={})
+        db_session.add(job)
+        db_session.flush()
+        job_ids.append(job.id)
     db_session.commit()
+    return job_ids
 
-    engine = make_engine(TEST_DATABASE_URL)
-    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    first = factory()
-    second = factory()
-    try:
-        claimed = claim_job_orm(first, "worker-a")
-        assert claimed is not None
-        skipped = claim_job_orm(second, "worker-b")
-        assert skipped is None
-        first.commit()
-        second.rollback()
-    finally:
-        first.close()
-        second.close()
-        engine.dispose()
+
+def test_claim_job_concurrent_postgresql(db_session, users, profile):
+    assert db_session.bind is not None
+    assert db_session.bind.dialect.name == "postgresql"
+
+    job_ids = _enqueue_jobs(db_session, users, profile, count=8)
+    worker_count = 16
+    claimed: list[tuple] = []
+    errors: list[BaseException] = []
+    claimed_lock = threading.Lock()
+    start = threading.Barrier(worker_count)
+
+    def worker(index: int) -> None:
+        engine = make_engine(TEST_DATABASE_URL)
+        factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+        worker_id = f"worker-{index}"
+        session = factory()
+        try:
+            start.wait(timeout=10)
+            job = claim_job(session, worker_id)
+            if job is not None:
+                with claimed_lock:
+                    claimed.append((job.id, job.status, job.attempts, job.locked_by))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            session.close()
+            engine.dispose()
+
+    threads = [threading.Thread(target=worker, args=(index,)) for index in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+    assert errors == []
+    claimed_ids = [item[0] for item in claimed]
+    assert sorted(claimed_ids) == sorted(job_ids)
+    assert len(claimed_ids) == len(set(claimed_ids))
+    for _job_id, status, attempts, locked_by in claimed:
+        assert status == "running"
+        assert attempts == 1
+        assert locked_by is not None
+        assert locked_by.startswith("worker-")
+
+    db_session.expire_all()
+    remaining = db_session.query(Job).filter(Job.id.in_(job_ids)).all()
+    assert {job.status for job in remaining} == {"running"}
+    assert {job.attempts for job in remaining} == {1}
+    assert len({job.locked_by for job in remaining}) == len(job_ids)
+
+
+def test_claim_job_single_job_stampede(db_session, users, profile):
+    assert db_session.bind is not None
+    assert db_session.bind.dialect.name == "postgresql"
+
+    job_ids = _enqueue_jobs(db_session, users, profile, count=1)
+    worker_count = 20
+    winners: list = []
+    errors: list[BaseException] = []
+    winners_lock = threading.Lock()
+    start = threading.Barrier(worker_count)
+
+    def worker(index: int) -> None:
+        engine = make_engine(TEST_DATABASE_URL)
+        factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+        session = factory()
+        try:
+            start.wait(timeout=10)
+            job = claim_job(session, f"stampede-{index}")
+            if job is not None:
+                with winners_lock:
+                    winners.append(job.id)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            session.close()
+            engine.dispose()
+
+    threads = [threading.Thread(target=worker, args=(index,)) for index in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+    assert errors == []
+    assert winners == job_ids
+    db_session.expire_all()
+    claimed = db_session.get(Job, job_ids[0])
+    assert claimed is not None
+    assert claimed.status == "running"
+    assert claimed.attempts == 1
+    assert claimed.locked_by is not None
+    assert claimed.locked_by.startswith("stampede-")
 
 
 def test_job_retry_then_fail(db_session, users, profile, monkeypatch):
